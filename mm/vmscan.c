@@ -2590,6 +2590,38 @@ out:
 	}
 }
 
+void lru_gen_set_current_reclaim_state(struct lru_gen_reclaim_state *rs)
+{
+#ifdef CONFIG_LRU_GEN
+	if (current->in_lru_reclaim)
+		return;
+	rs->prev = current->reclaim_state;
+	current->in_lru_reclaim = true;
+#else
+	rs->prev = current->reclaim_state;
+#endif
+	current->reclaim_state = &rs->rs;
+}
+
+void lru_gen_clear_current_reclaim_state(struct lru_gen_reclaim_state *rs)
+{
+	if (current->reclaim_state != &rs->rs)
+		return;
+
+#ifdef CONFIG_LRU_GEN
+	if (!current->in_lru_reclaim)
+		return;
+	if (rs->prev)
+		rs->prev->reclaimed_slab += rs->rs.reclaimed_slab;
+	current->reclaim_state = rs->prev;
+	current->in_lru_reclaim = false;
+#else
+	if (rs->prev)
+		rs->prev->reclaimed_slab += rs->rs.reclaimed_slab;
+	current->reclaim_state = rs->prev;
+#endif
+}
+
 #ifdef CONFIG_LRU_GEN
 
 #include <linux/pagevec.h>
@@ -2608,6 +2640,9 @@ static struct lru_gen_mm_walk lru_gen_node_walks[MAX_NUMNODES];
 
 static inline struct lru_gen_reclaim_state *lru_gen_current_reclaim_state(void)
 {
+	if (!current->in_lru_reclaim || !current->reclaim_state)
+		return NULL;
+
 	return container_of(current->reclaim_state,
 			    struct lru_gen_reclaim_state, rs);
 }
@@ -3685,8 +3720,10 @@ static void walk_mm(struct lruvec *lruvec, struct mm_struct *mm, struct lru_gen_
 
 static struct lru_gen_mm_walk *alloc_mm_walk(void)
 {
-	if (current->reclaim_state && lru_gen_current_reclaim_state()->mm_walk)
-		return lru_gen_current_reclaim_state()->mm_walk;
+	struct lru_gen_reclaim_state *rs = lru_gen_current_reclaim_state();
+
+	if (rs && rs->mm_walk)
+		return rs->mm_walk;
 
 	return kzalloc(sizeof(struct lru_gen_mm_walk),
 		       __GFP_HIGH | __GFP_NOMEMALLOC | __GFP_NOWARN);
@@ -3694,7 +3731,9 @@ static struct lru_gen_mm_walk *alloc_mm_walk(void)
 
 static void free_mm_walk(struct lru_gen_mm_walk *walk)
 {
-	if (!current->reclaim_state || !lru_gen_current_reclaim_state()->mm_walk)
+	struct lru_gen_reclaim_state *rs = lru_gen_current_reclaim_state();
+
+	if (!rs || !rs->mm_walk)
 		kfree(walk);
 }
 
@@ -3952,6 +3991,7 @@ static unsigned long lru_gen_min_ttl __read_mostly;
 static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 {
 	struct mem_cgroup *memcg;
+	struct lru_gen_reclaim_state *rs;
 	bool success = false;
 	unsigned long min_ttl = READ_ONCE(lru_gen_min_ttl);
 
@@ -3973,7 +4013,9 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 	sc->memcgs_need_swapping = true;
 	sc->memcgs_avoid_swapping = true;
 
-	lru_gen_current_reclaim_state()->mm_walk = &lru_gen_node_walks[pgdat->node_id];
+	rs = lru_gen_current_reclaim_state();
+	if (rs)
+		rs->mm_walk = &lru_gen_node_walks[pgdat->node_id];
 
 	memcg = mem_cgroup_iter(NULL, NULL, NULL);
 	do {
@@ -3985,7 +4027,8 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
 		cond_resched();
 	} while ((memcg = mem_cgroup_iter(NULL, memcg, NULL)));
 
-	lru_gen_current_reclaim_state()->mm_walk = NULL;
+	if (rs)
+		rs->mm_walk = NULL;
 
 	/*
 	 * The main goal is to OOM kill if every generation from all memcgs is
@@ -4104,7 +4147,8 @@ void lru_gen_look_around(struct page_vma_mapped_walk *pvmw)
 	if (suitable_to_scan(i, young))
 		update_bloom_filter(lruvec, max_seq, pvmw->pmd);
 
-	walk = current->reclaim_state ? lru_gen_current_reclaim_state()->mm_walk : NULL;
+	walk = lru_gen_current_reclaim_state() ?
+		lru_gen_current_reclaim_state()->mm_walk : NULL;
 
 	if (!walk && bitmap_weight(bitmap, MIN_LRU_BATCH) < PAGEVEC_SIZE) {
 		for_each_set_bit(i, bitmap, MIN_LRU_BATCH)
@@ -4470,7 +4514,8 @@ retry:
 
 	putback_inactive_pages(lruvec, &list);
 
-	walk = current->reclaim_state ? lru_gen_current_reclaim_state()->mm_walk : NULL;
+	walk = lru_gen_current_reclaim_state() ?
+		lru_gen_current_reclaim_state()->mm_walk : NULL;
 	if (walk && walk->batched)
 		reset_batch_size(lruvec, walk);
 
@@ -4543,6 +4588,7 @@ static long get_nr_to_scan(struct lruvec *lruvec, struct scan_control *sc, bool 
 static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
 {
 	struct blk_plug plug;
+	struct lru_gen_reclaim_state *rs = NULL;
 	long scanned = 0;
 	bool need_aging = false;
 	bool swapped = false;
@@ -4551,8 +4597,11 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 
 	blk_start_plug(&plug);
 
-	if (current_is_kswapd())
-		lru_gen_current_reclaim_state()->mm_walk = &lru_gen_node_walks[pgdat->node_id];
+	if (current_is_kswapd()) {
+		rs = lru_gen_current_reclaim_state();
+		if (rs)
+			rs->mm_walk = &lru_gen_node_walks[pgdat->node_id];
+	}
 
 	while (true) {
 		int delta;
@@ -4589,8 +4638,8 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
 	if (!swapped)
 		sc->memcgs_need_swapping = false;
 done:
-	if (current_is_kswapd())
-		lru_gen_current_reclaim_state()->mm_walk = NULL;
+	if (rs)
+		rs->mm_walk = NULL;
 
 	blk_finish_plug(&plug);
 }
@@ -5120,7 +5169,7 @@ static ssize_t lru_gen_seq_write(struct file *file, const char __user *src,
 		return -ENOMEM;
 	}
 
-	current->reclaim_state = &rs.rs;
+	lru_gen_set_current_reclaim_state(&rs);
 	flags = memalloc_noreclaim_save();
 
 	while ((cur = strsep(&next, ",;\n"))) {
@@ -5150,7 +5199,7 @@ static ssize_t lru_gen_seq_write(struct file *file, const char __user *src,
 	}
 
 	memalloc_noreclaim_restore(flags);
-	current->reclaim_state = NULL;
+	lru_gen_clear_current_reclaim_state(&rs);
 
 	free_mm_walk(rs.mm_walk);
 	kvfree(buf);
@@ -6680,7 +6729,7 @@ static int kswapd(void *p)
 
 	if (!cpumask_empty(cpumask))
 		set_cpus_allowed_ptr(tsk, cpumask);
-	current->reclaim_state = &reclaim_state.rs;
+	lru_gen_set_current_reclaim_state(&reclaim_state);
 
 	/*
 	 * Tell the memory management that we're a "memory allocator",
@@ -6742,7 +6791,7 @@ kswapd_try_sleep:
 	}
 
 	tsk->flags &= ~(PF_MEMALLOC | PF_SWAPWRITE | PF_KSWAPD);
-	current->reclaim_state = NULL;
+	lru_gen_clear_current_reclaim_state(&reclaim_state);
 
 	return 0;
 }
@@ -6822,18 +6871,17 @@ unsigned long shrink_all_memory(unsigned long nr_to_reclaim)
 		.hibernation_mode = 1,
 	};
 	struct zonelist *zonelist = node_zonelist(numa_node_id(), sc.gfp_mask);
-	struct task_struct *p = current;
 	unsigned long nr_reclaimed;
 	unsigned int noreclaim_flag;
 
 	fs_reclaim_acquire(sc.gfp_mask);
 	noreclaim_flag = memalloc_noreclaim_save();
 	reclaim_state.rs.reclaimed_slab = 0;
-	p->reclaim_state = &reclaim_state.rs;
+	lru_gen_set_current_reclaim_state(&reclaim_state);
 
 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
 
-	p->reclaim_state = NULL;
+	lru_gen_clear_current_reclaim_state(&reclaim_state);
 	memalloc_noreclaim_restore(noreclaim_flag);
 	fs_reclaim_release(sc.gfp_mask);
 
@@ -6849,7 +6897,7 @@ unsigned long shrink_all_memory(unsigned long nr_to_reclaim)
   */
 unsigned long reclaim_global(unsigned long nr_to_reclaim)
 {
-	struct lru_gen_reclaim_state reclaim_state;
+	struct lru_gen_reclaim_state reclaim_state = {};
 	struct scan_control sc = {
 		.nr_to_reclaim = max(nr_to_reclaim, SWAP_CLUSTER_MAX),
 		.gfp_mask = GFP_HIGHUSER_MOVABLE,
@@ -6867,11 +6915,11 @@ unsigned long reclaim_global(unsigned long nr_to_reclaim)
 	p->flags |= PF_MEMALLOC;
 	fs_reclaim_acquire(sc.gfp_mask);
 	reclaim_state.rs.reclaimed_slab = 0;
-	p->reclaim_state = &reclaim_state.rs;
+	lru_gen_set_current_reclaim_state(&reclaim_state);
 
 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
 
-	p->reclaim_state = NULL;
+	lru_gen_clear_current_reclaim_state(&reclaim_state);
 	fs_reclaim_release(sc.gfp_mask);
 	p->flags &= ~PF_MEMALLOC;
 
@@ -7133,7 +7181,7 @@ static int __node_reclaim(struct pglist_data *pgdat, gfp_t gfp_mask, unsigned in
 	noreclaim_flag = memalloc_noreclaim_save();
 	p->flags |= PF_SWAPWRITE;
 	reclaim_state.rs.reclaimed_slab = 0;
-	p->reclaim_state = &reclaim_state.rs;
+	lru_gen_set_current_reclaim_state(&reclaim_state);
 
 	if (node_pagecache_reclaimable(pgdat) > pgdat->min_unmapped_pages) {
 		/*
@@ -7145,7 +7193,7 @@ static int __node_reclaim(struct pglist_data *pgdat, gfp_t gfp_mask, unsigned in
 		} while (sc.nr_reclaimed < nr_pages && --sc.priority >= 0);
 	}
 
-	p->reclaim_state = NULL;
+	lru_gen_clear_current_reclaim_state(&reclaim_state);
 	current->flags &= ~PF_SWAPWRITE;
 	memalloc_noreclaim_restore(noreclaim_flag);
 	fs_reclaim_release(sc.gfp_mask);
@@ -7274,7 +7322,7 @@ void check_move_unevictable_pages(struct page **pages, int nr_pages)
 #ifdef CONFIG_MI_RECLAIM
 unsigned long mi_reclaim_global(unsigned long nr_to_reclaim, int reclaim_type)
 {
-	struct lru_gen_reclaim_state reclaim_state;
+	struct lru_gen_reclaim_state reclaim_state = {};
 	struct scan_control sc = {
 		.nr_to_reclaim = min(nr_to_reclaim, SWAP_CLUSTER_MAX),
 		.gfp_mask = GFP_HIGHUSER_MOVABLE,
@@ -7288,16 +7336,15 @@ unsigned long mi_reclaim_global(unsigned long nr_to_reclaim, int reclaim_type)
 		.nodemask = NULL,
 	};
 	struct zonelist *zonelist = node_zonelist(numa_node_id(), sc.gfp_mask);
-	struct task_struct *p = current;
 	unsigned long nr_reclaimed;
 
 	fs_reclaim_acquire(sc.gfp_mask);
 	reclaim_state.rs.reclaimed_slab = 0;
-	p->reclaim_state = &reclaim_state.rs;
+	lru_gen_set_current_reclaim_state(&reclaim_state);
 
 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
 
-	p->reclaim_state = NULL;
+	lru_gen_clear_current_reclaim_state(&reclaim_state);
 	fs_reclaim_release(sc.gfp_mask);
 
 	return nr_reclaimed;
@@ -7307,7 +7354,7 @@ unsigned long mi_reclaim_global(unsigned long nr_to_reclaim, int reclaim_type)
 #ifdef CONFIG_CAM_RECLAIM
 unsigned long cam_reclaim_global(unsigned long nr_to_reclaim, int reclaim_type)
 {
-        struct lru_gen_reclaim_state reclaim_state;
+        struct lru_gen_reclaim_state reclaim_state = {};
         struct scan_control sc = {
                 .nr_to_reclaim = max(nr_to_reclaim, SWAP_CLUSTER_MAX),
                 .gfp_mask = GFP_HIGHUSER_MOVABLE,
@@ -7321,16 +7368,15 @@ unsigned long cam_reclaim_global(unsigned long nr_to_reclaim, int reclaim_type)
                 .nodemask = NULL,
         };
         struct zonelist *zonelist = node_zonelist(numa_node_id(), sc.gfp_mask);
-        struct task_struct *p = current;
         unsigned long nr_reclaimed;
 
         fs_reclaim_acquire(sc.gfp_mask);
         reclaim_state.rs.reclaimed_slab = 0;
-        p->reclaim_state = &reclaim_state.rs;
+        lru_gen_set_current_reclaim_state(&reclaim_state);
 
         nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
 
-        p->reclaim_state = NULL;
+        lru_gen_clear_current_reclaim_state(&reclaim_state);
         fs_reclaim_release(sc.gfp_mask);
 
         return nr_reclaimed;

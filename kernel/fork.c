@@ -874,6 +874,11 @@ static struct task_struct *dup_task_struct(struct task_struct *orig, int node)
 	if (err)
 		goto free_stack;
 
+#ifdef CONFIG_LRU_GEN
+	tsk->in_lru_fault = false;
+	tsk->in_lru_reclaim = false;
+#endif
+
 	err = scs_prepare(tsk, node);
 	if (err)
 		goto free_stack;

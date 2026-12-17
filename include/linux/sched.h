@@ -996,6 +996,8 @@ struct task_struct {
 #if defined(CONFIG_LRU_GEN) && !defined(__GENKSYMS__)
 	/* whether the LRU algorithm may apply to this access */
 	unsigned			in_lru_fault:1;
+	/* whether reclaim_state is an MGLRU wrapper owned by this task */
+	unsigned			in_lru_reclaim:1;
 #endif
 
 	unsigned long			atomic_flags; /* Flags requiring atomic access. */

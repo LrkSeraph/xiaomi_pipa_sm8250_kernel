@@ -135,9 +135,13 @@ struct lru_gen_reclaim_state {
 #ifdef CONFIG_LRU_GEN
 	struct lru_gen_mm_walk *mm_walk;
 #endif
+	struct reclaim_state *prev;
 };
 
 #ifdef __KERNEL__
+
+void lru_gen_set_current_reclaim_state(struct lru_gen_reclaim_state *rs);
+void lru_gen_clear_current_reclaim_state(struct lru_gen_reclaim_state *rs);
 
 struct address_space;
 struct sysinfo;
