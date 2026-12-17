@@ -311,11 +311,6 @@ struct mem_cgroup {
 	struct list_head event_list;
 	spinlock_t event_list_lock;
 
-#ifdef CONFIG_LRU_GEN
-	/* per-memcg mm_struct list */
-	struct lru_gen_mm_list mm_list;
-#endif
-
 	struct mem_cgroup_per_node *nodeinfo[0];
 	/* WARNING: nodeinfo must be the last member here */
 };
@@ -1377,5 +1372,25 @@ static inline void memcg_put_cache_ids(void)
 static inline void memcg_set_shrinker_bit(struct mem_cgroup *memcg,
 					  int nid, int shrinker_id) { }
 #endif /* CONFIG_MEMCG_KMEM */
+
+#ifdef CONFIG_LRU_GEN
+extern struct lru_gen_lruvec lru_gen_node_lruvecs[MAX_NUMNODES];
+
+static inline struct lru_gen_lruvec *lru_gen_lruvec(struct lruvec *lruvec)
+{
+#ifdef CONFIG_MEMCG
+	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
+
+	if (!pgdat || lruvec != node_lruvec(pgdat))
+		return (struct lru_gen_lruvec *)
+			(container_of(lruvec, struct mem_cgroup_per_node,
+				      lruvec) + 1);
+
+	return &lru_gen_node_lruvecs[pgdat->node_id];
+#else
+	return &lru_gen_node_lruvecs[lruvec_pgdat(lruvec)->node_id];
+#endif
+}
+#endif
 
 #endif /* _LINUX_MEMCONTROL_H */

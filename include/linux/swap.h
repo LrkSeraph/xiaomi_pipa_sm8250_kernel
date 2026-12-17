@@ -128,8 +128,11 @@ union swap_header {
  */
 struct reclaim_state {
 	unsigned long reclaimed_slab;
+};
+
+struct lru_gen_reclaim_state {
+	struct reclaim_state rs;
 #ifdef CONFIG_LRU_GEN
-	/* per-thread mm walk data */
 	struct lru_gen_mm_walk *mm_walk;
 #endif
 };

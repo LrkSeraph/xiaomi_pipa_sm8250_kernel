@@ -245,7 +245,7 @@ void *lru_gen_eviction(struct page *page)
 		return NULL;
 
 	lruvec = mem_cgroup_lruvec(pgdat, memcg);
-	lrugen = &lruvec->lrugen;
+	lrugen = &lru_gen_lruvec(lruvec)->lrugen;
 
 	mod_lruvec_state(lruvec, WORKINGSET_REFAULT + type, delta);
 
@@ -289,7 +289,7 @@ void lru_gen_refault(struct page *page, void *shadow)
 
 	token >>= LRU_REFS_WIDTH;
 	lruvec = mem_cgroup_lruvec(pgdat, memcg);
-	lrugen = &lruvec->lrugen;
+	lrugen = &lru_gen_lruvec(lruvec)->lrugen;
 	min_seq = READ_ONCE(lrugen->min_seq[type]);
 	if (token != (min_seq & (EVICTION_MASK >> LRU_REFS_WIDTH)))
 		goto unlock;

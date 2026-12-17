@@ -387,14 +387,10 @@ struct lru_gen_mm_state {
 	struct list_head *head;
 	/* where the last iteration ended before */
 	struct list_head *tail;
-	/* Unused - keep for ABI compatiiblity */
-	struct wait_queue_head wait;
 	/* Bloom filters flip after each iteration */
 	unsigned long *filters[NR_BLOOM_FILTERS];
 	/* the mm stats for debugging */
 	unsigned long stats[NR_HIST_GENS][NR_MM_STATS];
-	/* Unused - keep for ABI compatiiblity */
-	int nr_walkers;
 };
 
 struct lru_gen_mm_walk {
@@ -416,7 +412,13 @@ struct lru_gen_mm_walk {
 	bool full_scan;
 };
 
+struct lru_gen_lruvec {
+	struct lru_gen_struct lrugen;
+	struct lru_gen_mm_state mm_state;
+};
+
 void lru_gen_init_lruvec(struct lruvec *lruvec);
+void lru_gen_init_node_lruvec(int nid, struct lruvec *lruvec);
 void *lru_gen_eviction(struct page *page);
 void lru_gen_refault(struct page *page, void *shadow);
 void lru_gen_look_around(struct page_vma_mapped_walk *pvmw);
@@ -429,6 +431,10 @@ void lru_gen_exit_memcg(struct mem_cgroup *memcg);
 #else /* !CONFIG_LRU_GEN */
 
 static inline void lru_gen_init_lruvec(struct lruvec *lruvec)
+{
+}
+
+static inline void lru_gen_init_node_lruvec(int nid, struct lruvec *lruvec)
 {
 }
 
@@ -464,12 +470,6 @@ struct lruvec {
 	atomic_long_t			inactive_age;
 	/* Refaults at the time of last reclaim cycle */
 	unsigned long			refaults;
-#ifdef CONFIG_LRU_GEN
-	/* evictable pages divided into generations */
-	struct lru_gen_struct		lrugen;
-	/* to concurrently iterate lru_gen_mm_list */
-	struct lru_gen_mm_state		mm_state;
-#endif
 #ifdef CONFIG_MEMCG
 	struct pglist_data *pgdat;
 #endif
@@ -960,11 +960,6 @@ typedef struct pglist_data {
 	struct lruvec		lruvec;
 
 	unsigned long		flags;
-
-#ifdef CONFIG_LRU_GEN
-	/* kswap mm walk data */
-	struct lru_gen_mm_walk	mm_walk;
-#endif
 
 	ZONE_PADDING(_pad2_)
 

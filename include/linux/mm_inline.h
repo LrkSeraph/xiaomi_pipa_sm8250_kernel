@@ -129,7 +129,7 @@ static inline int lru_tier_from_refs(int refs)
 
 static inline bool lru_gen_is_active(struct lruvec *lruvec, int gen)
 {
-	unsigned long max_seq = lruvec->lrugen.max_seq;
+	unsigned long max_seq = lru_gen_lruvec(lruvec)->lrugen.max_seq;
 
 	VM_BUG_ON(gen >= MAX_NR_GENS);
 
@@ -144,7 +144,7 @@ static inline void lru_gen_update_size(struct lruvec *lruvec, struct page *page,
 	int zone = page_zonenum(page);
 	int delta = hpage_nr_pages(page);
 	enum lru_list lru = type * LRU_INACTIVE_FILE;
-	struct lru_gen_struct *lrugen = &lruvec->lrugen;
+	struct lru_gen_struct *lrugen = &lru_gen_lruvec(lruvec)->lrugen;
 
 	VM_BUG_ON(old_gen != -1 && old_gen >= MAX_NR_GENS);
 	VM_BUG_ON(new_gen != -1 && new_gen >= MAX_NR_GENS);
@@ -189,7 +189,7 @@ static inline bool lru_gen_add_page(struct lruvec *lruvec, struct page *page, bo
 	unsigned long old_flags, new_flags;
 	int type = page_is_file_cache(page);
 	int zone = page_zonenum(page);
-	struct lru_gen_struct *lrugen = &lruvec->lrugen;
+	struct lru_gen_struct *lrugen = &lru_gen_lruvec(lruvec)->lrugen;
 
 	if (PageUnevictable(page) || !lrugen->enabled)
 		return false;
